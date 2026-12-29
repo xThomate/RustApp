@@ -1,6 +1,7 @@
 //! Interface state and logic. `view` draws it; nothing here touches the
 //! network, only the store (reading) and the command channel.
 
+mod custom;
 pub mod format;
 mod icons;
 pub mod prefs;
@@ -100,6 +101,7 @@ pub enum Msg {
     Older,
     Settings(bool),
     Set(Set),
+    Custom(custom::Do),
     AccentText(String),
     WallpaperFile,
     WallpaperPicked(Option<PathBuf>),
@@ -218,6 +220,8 @@ pub enum Filter {
     Unread,
     Groups,
     Archived,
+    /// By position in the list of folders.
+    Folder(usize),
 }
 
 /// The poll being written. There is always one empty option at the end, up
@@ -322,6 +326,13 @@ pub struct App {
     pub(crate) prefs: Prefs,
     pub(crate) accent_text: String,
     pub(crate) wallpaper: Option<image::Handle>,
+    pub(crate) own: custom::Own,
+    /// The open chat's own background picture, by file name.
+    chat_wall: Option<(String, image::Handle)>,
+    pub(crate) edit: Option<custom::Edit>,
+    /// The colour typed for the open chat, while its look is being changed.
+    pub(crate) look_text: Option<String>,
+    pub(crate) folder_edit: Option<custom::FolderEdit>,
     pub(crate) autostart: bool,
     system: Mode,
     pub(crate) emoji_query: String,
@@ -489,7 +500,13 @@ impl App {
         let store = Store::open(&paths.messages())?;
         let saved = std::fs::read_to_string(paths.settings()).unwrap_or_default();
         let prefs = Prefs::parse(&saved);
+        let own = std::fs::read_to_string(paths.own()).unwrap_or_default();
         let mut app = Self {
+            own: custom::Own::parse(&own),
+            chat_wall: None,
+            edit: None,
+            look_text: None,
+            folder_edit: None,
             store,
             paths,
             commands,
@@ -536,7 +553,7 @@ impl App {
             failed_media: HashSet::new(),
             settings: false,
             confirm_logout: false,
-            accent_text: prefs::hex(prefs.accent),
+            accent_text: String::new(),
             prefs,
             wallpaper: None,
             autostart: false,
@@ -564,6 +581,7 @@ impl App {
             error: None,
             closing: false,
         };
+        app.accent_text = prefs::hex(app.scheme().colors[theme::ACCENT]);
         app.load_wallpaper();
         app.reload_chats();
         app.reload_avatars();
@@ -585,12 +603,7 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
-        let p = &self.prefs;
-        theme::build(
-            p.theme.is_dark(self.system),
-            p.theme == Choice::Black,
-            p.accent,
-        )
+        theme::build(&self.scheme())
     }
 
     pub fn zoom(&self) -> f32 {
@@ -649,7 +662,11 @@ impl App {
 
     fn reload_chats(&mut self) {
         let r = self.store.chats();
+        let read = r.is_ok();
         self.chats = self.try_load(r);
+        if read {
+            self.tidy_own();
+        }
         let who = self.chats.iter().map(|c| c.jid.clone()).collect();
         self.ask_avatars(who);
     }
@@ -915,6 +932,7 @@ impl App {
             self.add_menu = false;
             self.tray = None;
             self.recovering.clear();
+            self.look_text = None;
         }
         let unread = self
             .chats
@@ -932,6 +950,7 @@ impl App {
         self.limit = limit.max(PAGE);
         self.open = Some(jid.clone());
         self.reload_messages();
+        self.load_chat_wall();
         if !same || unread > 0 {
             self.new_from = unread
                 .checked_sub(1)
@@ -1005,10 +1024,18 @@ impl App {
     fn set(&mut self, set: Set) {
         let p = &mut self.prefs;
         match set {
-            Set::Theme(c) => p.theme = c,
+            Set::Theme(c) => {
+                p.theme = c;
+                self.edit = None;
+                self.accent_text = prefs::hex(p.accent);
+            }
             Set::Accent(c) => {
                 p.accent = c;
                 self.accent_text = prefs::hex(c);
+                self.edit = None;
+                if self.prefs.theme == Choice::Custom {
+                    self.change_theme(|s| s.set_accent(c));
+                }
             }
             Set::Wallpaper(w) => p.wallpaper = w,
             Set::Dim(n) => p.dim = n,
@@ -1521,6 +1548,7 @@ impl App {
                 self.seen();
             }
             Msg::Set(set) => self.set(set),
+            Msg::Custom(what) => return self.custom(what),
             Msg::AccentText(t) => {
                 if let Some(c) = prefs::color(&t) {
                     self.set(Set::Accent(c));
@@ -1528,25 +1556,11 @@ impl App {
                 self.accent_text = t;
             }
             Msg::WallpaperFile => {
-                return Task::perform(
-                    async {
-                        rfd::AsyncFileDialog::new()
-                            .set_title("Choose a background picture")
-                            .add_filter("Pictures", &["webp", "png", "jpg", "jpeg"])
-                            .pick_file()
-                            .await
-                            .map(|f| f.path().to_owned())
-                    },
-                    Msg::WallpaperPicked,
-                );
+                return Task::perform(choose_picture(), Msg::WallpaperPicked);
             }
             Msg::WallpaperPicked(None) => {}
             Msg::WallpaperPicked(Some(path)) => {
-                let saved = std::fs::read(path)
-                    .map_err(Into::into)
-                    .and_then(|b| backend::media::photo(&b))
-                    .and_then(|p| backend::media::save(&self.paths.wallpaper(), &p.jpeg));
-                match saved {
+                match save_wallpaper(&path, &self.paths.wallpaper()) {
                     Ok(()) => {
                         self.load_wallpaper();
                         self.set(Set::Wallpaper(Wallpaper::Picture));
@@ -1845,6 +1859,8 @@ impl App {
                     return self.update(Msg::Recorded(false));
                 } else if std::mem::take(&mut self.add_menu)
                     || self.later.take().is_some()
+                    || self.folder_edit.take().is_some()
+                    || self.look_text.take().is_some()
                     || self.chat_menu.take().is_some()
                     || self.tray.take().is_some()
                     || self.poll.take().is_some()
@@ -1872,7 +1888,7 @@ impl App {
                 return self.update(Msg::ViewNext(1));
             }
             Key::Named(n @ (Named::ArrowUp | Named::ArrowDown)) if modifiers.alt() => {
-                let shown: Vec<_> = self.chats.iter().filter(|c| !c.archived).collect();
+                let shown: Vec<_> = self.chats.iter().filter(|c| self.in_filter(c)).collect();
                 let at = shown
                     .iter()
                     .position(|c| Some(&c.jid) == self.open.as_ref());
@@ -2085,6 +2101,20 @@ impl App {
         }
         Task::none()
     }
+}
+
+async fn choose_picture() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a background picture")
+        .add_filter("Pictures", &["webp", "png", "jpg", "jpeg"])
+        .pick_file()
+        .await
+        .map(|f| f.path().to_owned())
+}
+
+fn save_wallpaper(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let photo = backend::media::photo(&std::fs::read(from)?)?;
+    backend::media::save(to, &photo.jpeg)
 }
 
 fn channel<T>(rx: UnboundedReceiver<T>) -> impl futures::Stream<Item = T> {

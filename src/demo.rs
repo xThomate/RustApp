@@ -13,6 +13,28 @@ const ANA: &str = "447700900101@s.whatsapp.net";
 const BEN: &str = "447700900102@s.whatsapp.net";
 const CARA: &str = "447700900103@s.whatsapp.net";
 const HIKE: &str = "1200000001@g.us";
+const MUM: &str = "447700900104@s.whatsapp.net";
+const DANA: &str = "447700900105@s.whatsapp.net";
+const LUIS: &str = "447700900106@s.whatsapp.net";
+const BOOKS: &str = "1200000002@g.us";
+
+/// A sunset between two colours, as a stand-in for a photo of a face.
+fn hills(top: u32, bottom: u32) -> Result<Vec<u8>> {
+    let part = |c: u32, shift: u32| ((c >> shift) & 255) as f32;
+    let img = image::RgbImage::from_fn(192, 192, |x, y| {
+        let (fx, fy) = (x as f32, y as f32);
+        let hill = 125.0 + 14.0 * (fx / 30.0).sin() + 9.0 * (fx / 13.0 + 1.0).sin();
+        let sun = (fx - 118.0).hypot(fy - 82.0) < 26.0;
+        let k = if fy > hill { 1.0 } else { fy / 260.0 };
+        image::Rgb([16, 8, 0].map(|s| {
+            let c = part(top, s) + (part(bottom, s) - part(top, s)) * k;
+            (if sun && fy <= hill { c + 70.0 } else { c }).min(255.0) as u8
+        }))
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(png)
+}
 
 fn msg(chat: &str, id: &str, sender: &str, ts: i64, content: Content) -> Message {
     Message {
@@ -247,6 +269,55 @@ pub fn seed(paths: &Paths, s: &Store) -> Result<()> {
     s.set_avatar(ANA, "1", &face.to_string_lossy())?;
     s.set_unread(HIKE, 3)?;
     s.set_pinned(HIKE, true)?;
+
+    // More chats, so that the list and the folders have something to show.
+    let short = [
+        (
+            MUM,
+            "Mum",
+            "Call me when you land ❤️",
+            5_400,
+            0xe8a87c,
+            0x85305a,
+        ),
+        (
+            DANA,
+            "Dana Kim",
+            "The new build is faster 🚀",
+            9_800,
+            0x43c6ac,
+            0x191654,
+        ),
+        (
+            LUIS,
+            "Luis Ortega",
+            "Thanks, see you Monday",
+            30_000,
+            0xf7b733,
+            0xb5341c,
+        ),
+    ];
+    for (jid, name, last, ago, top, bottom) in short {
+        s.set_full_name(jid, name)?;
+        s.insert(&msg(jid, "x1", jid, t - ago, text(last)))?;
+        let face = paths.avatars().join(format!("{name}.png"));
+        std::fs::write(&face, crate::backend::media::avatar(&hills(top, bottom)?)?)?;
+        s.set_avatar(jid, "1", &face.to_string_lossy())?;
+    }
+    s.set_unread(DANA, 1)?;
+    s.ensure_chat(BOOKS)?;
+    s.set_chat_name(BOOKS, "Book club")?;
+    s.insert(&msg(
+        BOOKS,
+        "k1",
+        LUIS,
+        t - 60_000,
+        text("Chapter 7 by Thursday?"),
+    ))?;
+    std::fs::write(
+        paths.own(),
+        format!("folder=Family|{MUM}|{ANA}\nfolder=Work|{DANA}|{LUIS}\n"),
+    )?;
 
     let mut gone = msg(BEN, "b1", BEN, t - 200_000, text(""));
     gone.deleted = true;

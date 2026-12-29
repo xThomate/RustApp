@@ -144,7 +144,7 @@ fn search_finds_messages_and_jumps_to_them() {
 #[test]
 fn a_contact_without_messages_can_be_written_to() {
     let mut r = rig();
-    let dee = "447700900104@s.whatsapp.net";
+    let dee = "447700900109@s.whatsapp.net";
     r.app.store.set_full_name(dee, "Dee Novak").unwrap();
     r.go(Msg::Search("novak".into()));
     r.click("Dee Novak");
@@ -495,7 +495,13 @@ fn every_screen_draws() {
     r.go(Msg::Set(Set::Accent(theme::ACCENTS[3].1)));
     r.go(Msg::Settings(true));
     r.go(Msg::AskLogout(true));
-    shot_at(&r.app, "settings", 1650.0);
+    shot_at(&r.app, "settings", 1950.0);
+    r.go(Msg::Custom(custom::Do::Edit(true)));
+    shot_at(&r.app, "editor", 900.0);
+    r.go(Msg::Custom(custom::Do::Folder(None, None)));
+    r.go(Msg::Custom(custom::Do::Look(Some(HIKE.into()))));
+    r.go(Msg::ChatMenu(Some(HIKE.into())));
+    shot(&r.app, "look-and-folder");
     r.go(Msg::Set(Set::Theme(Choice::Light)));
     r.go(Msg::Backend(Event::Qr("demo".repeat(50))));
     r.go(Msg::Backend(Event::Error(
@@ -793,4 +799,214 @@ fn unread_messages_are_marked_as_new() {
     r.type_text("ok");
     r.go(Msg::Send);
     assert!(r.app.new_from.is_none());
+}
+
+use custom::Do;
+
+#[test]
+fn a_ready_made_theme_is_copied_before_it_changes() {
+    let mut r = rig();
+    r.go(Msg::Settings(true));
+    r.click("Nord");
+    let nord = r.app.scheme();
+    assert_eq!(nord.name, "Nord");
+    r.click("Change the colours");
+    assert_eq!(r.app.scheme().name, "My Nord");
+    r.click("Their bubbles");
+    r.go(Msg::Custom(Do::Hex("#102030".into())));
+    let mine = r.app.scheme();
+    assert_eq!(mine.colors[theme::THEIRS], prefs::color("#102030").unwrap());
+    assert_eq!(r.app.prefs.saved, std::slice::from_ref(&mine));
+    // The hue survives a trip to black and back.
+    r.go(Msg::Custom(Do::Hex("#3060c0".into())));
+    r.go(Msg::Custom(Do::Slide(2, 0.0)));
+    assert_eq!(r.app.scheme().colors[theme::THEIRS], Color::BLACK);
+    r.go(Msg::Custom(Do::Slide(2, 0.753)));
+    let back = r.app.scheme().colors[theme::THEIRS];
+    assert_eq!(prefs::hex(back), "#3060c0");
+    r.go(Msg::Custom(Do::Slid));
+    // Names stay unique, and an empty one is not taken over.
+    for name in ["Nord", "", "Dark"] {
+        r.go(Msg::Custom(Do::Name(name.into())));
+        assert_eq!(r.app.scheme().name, "My Nord");
+    }
+    r.go(Msg::Custom(Do::Name("Harbour".into())));
+    r.click("Done");
+    let kept = Prefs::parse(&std::fs::read_to_string(r.app.paths.settings()).unwrap());
+    assert_eq!(kept, r.app.prefs);
+    assert_eq!(kept.saved[0].name, "Harbour");
+    // Choosing another one does not lose it, and the original is untouched.
+    r.click("Nord");
+    assert_eq!(r.app.scheme(), nord);
+    r.click("Harbour");
+    r.click("Change the colours");
+    assert_eq!(r.app.prefs.saved.len(), 1);
+    r.click("Delete theme");
+    assert_eq!(r.app.prefs.saved.len(), 1);
+    r.click("Really delete?");
+    assert!(r.app.prefs.saved.is_empty());
+    assert!(r.app.prefs.theme == Choice::Dark);
+}
+
+#[test]
+fn themes_can_be_passed_on_as_files() {
+    let mut r = rig();
+    let file = r.app.paths.media().join("x.rustapp-theme");
+    let nord = theme::presets().nth(3).unwrap();
+    r.go(Msg::Custom(Do::Pick(nord.clone())));
+    r.go(Msg::Custom(Do::Exported(Some(file.clone()))));
+    r.go(Msg::Set(Set::Theme(Choice::Light)));
+    r.go(Msg::Custom(Do::Imported(Some(file.clone()))));
+    assert_eq!(r.app.scheme().colors, nord.colors);
+    assert_eq!(r.app.scheme().name, "Nord 2");
+    std::fs::write(&file, "something else").unwrap();
+    r.go(Msg::Custom(Do::Imported(Some(file))));
+    assert!(r.app.error.take().unwrap().contains("not a RustApp theme"));
+    assert_eq!(r.app.prefs.saved.len(), 1);
+}
+
+#[test]
+fn an_accent_on_a_basic_theme_stays_simple() {
+    let mut r = rig();
+    let pink = theme::ACCENTS[4].1;
+    r.go(Msg::Set(Set::Accent(pink)));
+    assert!(r.app.prefs.saved.is_empty());
+    r.go(Msg::Custom(Do::Pick(theme::presets().next().unwrap())));
+    r.go(Msg::Set(Set::Accent(pink)));
+    assert_eq!(r.app.scheme().colors[theme::MINE], pink);
+    assert_eq!(r.app.prefs.saved.len(), 1);
+}
+
+#[test]
+fn one_chat_can_look_different() {
+    let mut r = rig();
+    r.go(Msg::Custom(Do::Look(Some(ANA.into()))));
+    assert_eq!(r.app.open.as_deref(), Some(ANA));
+    let green = theme::ACCENTS[1].1;
+    r.go(Msg::Custom(Do::LookAccent(Some(green))));
+    r.click("Gradient");
+    assert_eq!(theme::accent(&r.app.chat_theme()), green);
+    assert!(theme::accent(&r.app.theme()) != green);
+    assert!(r.app.backdrop().0 == Wallpaper::Gradient);
+    let pic = r.app.row("a4").unwrap().msg.media_path.clone().unwrap();
+    r.go(Msg::Custom(Do::LookPicked(
+        ANA.into(),
+        Some(pic.clone().into()),
+    )));
+    assert!(matches!(r.app.backdrop(), (Wallpaper::Picture, Some(_))));
+    let count = |r: &Rig| {
+        std::fs::read_dir(r._dir.path())
+            .unwrap()
+            .filter(|f| {
+                f.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("wallpaper-")
+            })
+            .count()
+    };
+    assert_eq!(count(&r), 1);
+    // A second picture replaces the first one on the disk as well.
+    r.go(Msg::Custom(Do::LookPicked(ANA.into(), Some(pic.into()))));
+    assert_eq!(count(&r), 1);
+    r.go(Msg::Open(BEN.into()));
+    assert!(theme::accent(&r.app.chat_theme()) != green);
+    assert!(r.app.backdrop().0 == Wallpaper::Plain);
+    let saved = std::fs::read_to_string(r.app.paths.own()).unwrap();
+    assert_eq!(custom::Own::parse(&saved), r.app.own);
+    r.go(Msg::Custom(Do::Look(Some(ANA.into()))));
+    r.click("Reset");
+    assert!(r.app.own.looks.is_empty());
+    assert_eq!(count(&r), 0);
+}
+
+#[test]
+fn chats_are_sorted_into_folders() {
+    let mut r = rig();
+    r.go(Msg::Custom(Do::Folder(None, Some(BEN.into()))));
+    r.go(Msg::Custom(Do::FolderSave));
+    assert_eq!(r.app.own.folders.len(), 2, "a name is needed");
+    r.go(Msg::Custom(Do::FolderName(" Climbing ".into())));
+    r.click("Save");
+    let shown = |r: &Rig| -> Vec<String> {
+        let all = r.app.chats.iter().filter(|c| r.app.in_filter(c));
+        all.map(|c| c.jid.clone()).collect()
+    };
+    assert!(r.app.filter == Filter::Folder(2));
+    assert_eq!(shown(&r), [BEN]);
+    r.go(Msg::ChatMenu(Some(BEN.into())));
+    r.go(Msg::Custom(Do::FolderChat(2, HIKE.into())));
+    assert_eq!(shown(&r).len(), 2);
+    r.go(Msg::Custom(Do::FolderChat(2, BEN.into())));
+    assert_eq!(shown(&r), [HIKE]);
+    r.go(Msg::Custom(Do::Folder(Some(2), None)));
+    r.go(Msg::Custom(Do::FolderName("Outside".into())));
+    r.click("Save");
+    let saved = std::fs::read_to_string(r.app.paths.own()).unwrap();
+    assert_eq!(custom::Own::parse(&saved).folders[2].name, "Outside");
+    r.go(Msg::Custom(Do::Folder(Some(2), None)));
+    r.click("Delete");
+    assert_eq!(r.app.own.folders.len(), 2);
+    assert!(r.app.filter == Filter::All);
+    // Logging out deletes the chats; nothing about them may stay behind.
+    r.app.store.wipe().unwrap();
+    r.go(Msg::Backend(Event::ChatsChanged));
+    assert_eq!(std::fs::read_to_string(r.app.paths.own()).unwrap(), "");
+}
+
+/// The pictures of the README. Needs SCREENSHOTS=<folder>.
+#[test]
+#[ignore]
+fn readme_pictures() {
+    let Ok(dir) = std::env::var("SCREENSHOTS") else {
+        return;
+    };
+    let shot = |app: &App, name: &str, height: f32| {
+        let settings = iced::Settings {
+            fonts: FONT_FILES.map(Into::into).to_vec(),
+            default_font: FONT,
+            ..Default::default()
+        };
+        let size = iced::Size::new(1180.0, height);
+        let mut ui = iced_test::Simulator::with_size(settings, size, app.view());
+        let snap = ui.snapshot(&app.theme()).unwrap();
+        assert!(snap.matches_image(format!("{dir}/{name}.png")).unwrap());
+    };
+    let mut r = rig();
+    // They need a moment to load in the real program, and are not the point.
+    for id in ["g1", "s1", "a7"] {
+        r.app.store.remove(ANA, id).unwrap();
+    }
+    r.go(Msg::Backend(Event::ChatsChanged));
+    r.go(Msg::Backend(Event::Presence {
+        chat: ANA.into(),
+        online: true,
+        seen: None,
+    }));
+    r.go(Msg::Open(ANA.into()));
+    // Files load in the background on a graphics card; this one is ready.
+    let key = (ANA.to_owned(), "a4".to_owned());
+    let photo = r.app.row("a4").unwrap().msg.media_path.clone().unwrap();
+    let photo = ::image::open(photo).unwrap().into_rgba8();
+    let (w, h) = photo.dimensions();
+    let photo = image::Handle::from_rgba(w, h, photo.into_raw());
+    r.app.pictures.insert(key, (true, photo));
+    shot(&r.app, "chat", 860.0);
+    r.go(Msg::Open(HIKE.into()));
+    for (i, s) in theme::presets().enumerate() {
+        r.go(Msg::Custom(Do::Pick(s)));
+        shot(&r.app, &format!("theme-{i}"), 760.0);
+    }
+    r.go(Msg::Settings(true));
+    r.go(Msg::Custom(Do::Pick(theme::presets().nth(6).unwrap())));
+    r.go(Msg::Custom(Do::Edit(true)));
+    shot(&r.app, "editor", 900.0);
+    r.go(Msg::Settings(false));
+    r.go(Msg::Set(Set::Theme(Choice::Dark)));
+    r.go(Msg::Custom(Do::Look(Some(HIKE.into()))));
+    r.go(Msg::Custom(Do::LookAccent(Some(theme::ACCENTS[1].1))));
+    r.go(Msg::Custom(Do::LookWall(Some(Wallpaper::Gradient))));
+    r.go(Msg::ChatMenu(Some(HIKE.into())));
+    shot(&r.app, "look", 860.0);
 }

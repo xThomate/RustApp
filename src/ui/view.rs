@@ -1,8 +1,9 @@
 //! Drawing. Reads `App`, never changes it.
 
+use super::custom::{Do, Folder};
 use super::icons::{Icon, icon};
 use super::prefs::Wallpaper;
-use super::theme::{self, Choice, Extra, extra};
+use super::theme::{self, Extra, extra};
 use super::{App, COMPOSER, Draft, Filter, Link, MESSAGES, Msg, PICKER, SEARCH, Set, Tray, format};
 use crate::backend::calls::{Info, Stage};
 use crate::model::*;
@@ -15,9 +16,9 @@ use iced::widget::{
 };
 use iced::{Color, Element, Fill, FillPortion, Font, Length, Theme, font, keyboard, padding};
 
-type El<'a> = Element<'a, Msg>;
+pub(super) type El<'a> = Element<'a, Msg>;
 
-const BOLD: Font = Font {
+pub(super) const BOLD: Font = Font {
     weight: font::Weight::Semibold,
     ..super::FONT
 };
@@ -50,20 +51,20 @@ fn soft(mine: bool) -> impl Fn(&Theme) -> text::Style {
     }
 }
 
-fn small<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(super) fn small<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(13).style(tone(|e| e.muted))
 }
 
 /// A single line that is cut off, not wrapped, when space runs out.
-fn line<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(super) fn line<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).wrapping(text::Wrapping::None)
 }
 
-fn flat<'a>(label: impl Into<El<'a>>) -> button::Button<'a, Msg> {
+pub(super) fn flat<'a>(label: impl Into<El<'a>>) -> button::Button<'a, Msg> {
     button(label).padding([7, 12]).style(theme::ghost)
 }
 
-fn solid<'a>(label: impl Into<El<'a>>) -> button::Button<'a, Msg> {
+pub(super) fn solid<'a>(label: impl Into<El<'a>>) -> button::Button<'a, Msg> {
     button(label).padding([10, 20]).style(theme::solid)
 }
 
@@ -72,16 +73,16 @@ fn strong_on(style: fn(&Theme, button::Status) -> button::Style) -> impl Fn(&The
     move |t| style(t, button::Status::Active).text_color
 }
 
-fn strong(t: &Theme) -> Color {
+pub(super) fn strong(t: &Theme) -> Color {
     t.palette().text
 }
 
-fn faint(t: &Theme) -> Color {
+pub(super) fn faint(t: &Theme) -> Color {
     extra(t).muted
 }
 
 /// Round icon button with a name shown on hover.
-fn tool<'a>(i: Icon, name: &'a str, msg: Msg) -> El<'a> {
+pub(super) fn tool<'a>(i: Icon, name: &'a str, msg: Msg) -> El<'a> {
     tooltip(
         button(icon(i, 21.0, strong))
             .padding(9)
@@ -398,7 +399,9 @@ impl App {
     fn main(&self) -> El<'_> {
         let right: El = match (self.chat(), &self.poll) {
             (Some(_), Some(draft)) => poll_editor(draft),
-            (Some(c), None) => self.conversation(c),
+            (Some(c), None) => {
+                iced::widget::themer(Some(self.chat_theme()), self.conversation(c)).into()
+            }
             (None, _) => centered(
                 column![
                     icon(Icon::Chat, 44.0, faint),
@@ -412,14 +415,14 @@ impl App {
             container(self.sidebar())
                 .width(u32::from(self.prefs.sidebar))
                 .height(Fill)
-                .style(theme::veil(100)),
+                .style(theme::panel),
             rule::vertical(1).style(hairline),
             right
         ];
         // Behind the whole window: not every renderer cuts pictures to size,
         // and there it can cover nothing.
-        match &self.wallpaper {
-            Some(h) if self.prefs.wallpaper == Wallpaper::Picture => stack![
+        match self.backdrop() {
+            (Wallpaper::Picture, Some(h)) => stack![
                 cropped(image(h), Fill, Fill, 0),
                 container(Space::new())
                     .width(Fill)
@@ -483,12 +486,7 @@ impl App {
         let mut any = false;
         for c in &self.chats {
             let show = if query.is_empty() {
-                match self.filter {
-                    Filter::All => !c.archived,
-                    Filter::Unread => !c.archived && c.unread > 0,
-                    Filter::Groups => !c.archived && c.is_group(),
-                    Filter::Archived => c.archived,
-                }
+                self.in_filter(c)
             } else {
                 c.name.to_lowercase().contains(&query) || c.jid.starts_with(&query)
             };
@@ -575,13 +573,16 @@ impl App {
                 (_, Filter::Unread) => "You have read everything.",
                 (_, Filter::Archived) => "No archived chats.",
                 (_, Filter::Groups) => "No groups.",
+                (_, Filter::Folder(_)) => {
+                    "Right-click a chat under All to put it into this folder."
+                }
                 _ => "Your chats appear here as your phone sends them.",
             };
             list = list.push(container(small(why)).padding(12));
         }
         let mut top = column![container(head).padding(padding::left(8)), search].spacing(12);
         if query.is_empty() {
-            top = top.push(chips);
+            top = top.push(self.folder_chips(chips));
         }
         column![
             container(top).padding(padding::all(12).bottom(2)),
@@ -646,7 +647,9 @@ impl App {
         let open = self.chat_menu.as_deref() == Some(&c.jid);
         let main = mouse_area(main).on_right_press(Msg::ChatMenu((!open).then(|| c.jid.clone())));
         if open {
-            column![main, chat_menu(c)].spacing(2).into()
+            column![main, chat_menu(c, &self.own.folders)]
+                .spacing(2)
+                .into()
         } else {
             main.into()
         }
@@ -776,14 +779,19 @@ impl App {
                 .height(Fill),
             );
         }
+        let look = self
+            .look_text
+            .as_ref()
+            .map(|t| container(self.look_panel(t)).padding(padding::all(12).top(0)));
         let page = column![
             container(head).padding([12, 20]).width(Fill),
+            Column::new().push(look),
             reading,
             container(container(self.composer_bar()).max_width(COLUMN))
                 .center_x(Fill)
                 .padding(padding::all(24).top(8).bottom(18))
         ];
-        let w = self.prefs.wallpaper;
+        let w = self.backdrop().0;
         let page = container(page)
             .width(Fill)
             .height(Fill)
@@ -1618,20 +1626,11 @@ impl App {
 
     fn settings_page(&self) -> El<'_> {
         let p = &self.prefs;
-        let themes = choices(Choice::ALL.map(|c| (c.name(), c)), p.theme, Set::Theme);
-        let mut accents = RowW::new().spacing(10).align_y(Vertical::Center);
-        for (name, c) in theme::ACCENTS {
-            accents = accents.push(tooltip(
-                button(Space::new().width(34).height(34))
-                    .padding(0)
-                    .style(theme::swatch(c, p.accent == c))
-                    .on_press(Msg::Set(Set::Accent(c))),
-                container(text(name).size(12))
-                    .padding([5, 9])
-                    .style(theme::card),
-                tooltip::Position::Bottom,
-            ));
-        }
+        let now = self.scheme().colors[theme::ACCENT];
+        let mut accents = RowW::new()
+            .spacing(10)
+            .align_y(Vertical::Center)
+            .extend(swatches(Some(now), |c| Msg::Set(Set::Accent(c))));
         accents = accents.push(
             text_input("#2447e0", &self.accent_text)
                 .on_input(Msg::AccentText)
@@ -1663,7 +1662,7 @@ impl App {
         .style(theme::backdrop(p.wallpaper == Wallpaper::Gradient));
         let mut look = column![
             preview,
-            setting("Theme", themes),
+            self.theme_cards(),
             setting("Colour", accents),
             setting("Background", walls),
         ]
@@ -1739,6 +1738,7 @@ impl App {
             toggler(self.autostart)
                 .label("Start in the tray when I log in")
                 .spacing(12)
+                .style(theme::toggle)
                 .on_toggle(Msg::Autostart),
         );
         let keys = [
@@ -1824,6 +1824,26 @@ impl App {
     }
 }
 
+/// The ready-made accent colours as round buttons.
+pub(super) fn swatches<'a>(
+    now: Option<Color>,
+    msg: impl Fn(Color) -> Msg + 'a,
+) -> impl Iterator<Item = El<'a>> {
+    theme::ACCENTS.into_iter().map(move |(name, c)| {
+        tooltip(
+            button(Space::new().width(34).height(34))
+                .padding(0)
+                .style(theme::swatch(c, now == Some(c)))
+                .on_press(msg(c)),
+            container(text(name).size(12))
+                .padding([5, 9])
+                .style(theme::card),
+            tooltip::Position::Bottom,
+        )
+        .into()
+    })
+}
+
 /// One of several values, as a row of pills.
 fn choices<'a, T: Copy + PartialEq, const N: usize>(
     all: [(&'a str, T); N],
@@ -1842,7 +1862,7 @@ fn choices<'a, T: Copy + PartialEq, const N: usize>(
     out
 }
 
-fn setting<'a>(name: &'a str, body: RowW<'a, Msg>) -> El<'a> {
+pub(super) fn setting<'a>(name: &'a str, body: RowW<'a, Msg>) -> El<'a> {
     row![small(name).size(14).width(130), body.wrap()]
         .align_y(Vertical::Center)
         .into()
@@ -1852,11 +1872,12 @@ fn switch<'a>(label: &'a str, on: bool, set: fn(bool) -> Set) -> El<'a> {
     toggler(on)
         .label(label)
         .spacing(12)
+        .style(theme::toggle)
         .on_toggle(move |v| Msg::Set(set(v)))
         .into()
 }
 
-fn chat_menu(c: &Chat) -> El<'_> {
+fn chat_menu<'a>(c: &'a Chat, folders: &'a [Folder]) -> El<'a> {
     let jid = || c.jid.clone();
     let now = crate::store::now();
     let item = |i, label: &'static str, msg| {
@@ -1894,6 +1915,29 @@ fn chat_menu(c: &Chat) -> El<'_> {
             all.push(item(Icon::Muted, label, Msg::Silence(jid(), until)));
         }
     }
+    all.push(item(
+        Icon::Palette,
+        "Colour and background",
+        Msg::Custom(Do::Look(Some(jid()))),
+    ));
+    for (i, f) in folders.iter().enumerate() {
+        let inside = f.chats.contains(&c.jid);
+        let mark = if inside { Icon::Check } else { Icon::Folder };
+        all.push(
+            flat(
+                row![icon(mark, 16.0, strong), text(&f.name).size(13)]
+                    .spacing(7)
+                    .align_y(Vertical::Center),
+            )
+            .on_press(Msg::Custom(Do::FolderChat(i, jid())))
+            .into(),
+        );
+    }
+    all.push(item(
+        Icon::Plus,
+        "New folder",
+        Msg::Custom(Do::Folder(None, Some(jid()))),
+    ));
     container(RowW::with_children(all).wrap())
         .padding(5)
         .width(Fill)
@@ -2203,6 +2247,7 @@ fn poll_editor(d: &Draft) -> El<'_> {
         toggler(d.multiple)
             .label("Allow several answers")
             .spacing(12)
+            .style(theme::toggle)
             .on_toggle(Msg::PollMultiple),
         row![
             solid("Send poll").on_press_maybe(problem.is_none().then_some(Msg::PollCreate)),

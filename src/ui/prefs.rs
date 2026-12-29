@@ -1,6 +1,6 @@
 //! Everything the user can adjust, kept as `key=value` lines.
 
-use super::theme::{self, Choice};
+use super::theme::{self, Choice, Scheme};
 use iced::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,14 @@ impl Wallpaper {
         (Self::Gradient, "Gradient"),
         (Self::Picture, "Picture"),
     ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|w| w.0 == self).map_or("", |w| w.1)
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|w| w.1 == s).map(|w| w.0)
+    }
 }
 
 /// How many recently used emoji are offered first.
@@ -24,6 +32,10 @@ const RECENT: usize = 24;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prefs {
     pub theme: Choice,
+    /// The colours of `Choice::Custom`.
+    pub scheme: Scheme,
+    /// Themes the user made or imported.
+    pub saved: Vec<Scheme>,
     pub accent: Color,
     pub wallpaper: Wallpaper,
     /// How much of the background picture is covered, in percent.
@@ -51,6 +63,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             theme: Choice::Dark,
+            scheme: Choice::Dark.scheme(Default::default(), theme::ACCENTS[0].1),
+            saved: Vec::new(),
             accent: theme::ACCENTS[0].1,
             wallpaper: Wallpaper::Plain,
             dim: 60,
@@ -101,11 +115,11 @@ impl Prefs {
                 // Version 0.1 wrote "theme=System" without being asked to, so
                 // that value under the old name means nothing.
                 "theme" if v != "System" => p.theme = Choice::from_name(v),
+                "scheme" => p.scheme = Scheme::from_line(v).unwrap_or(p.scheme),
+                "saved" => p.saved.extend(Scheme::from_line(v)),
                 "accent" => p.accent = color(v).unwrap_or(p.accent),
                 "wallpaper" => {
-                    if let Some(w) = Wallpaper::ALL.iter().find(|w| w.1 == v) {
-                        p.wallpaper = w.0;
-                    }
+                    p.wallpaper = Wallpaper::from_name(v).unwrap_or(p.wallpaper);
                 }
                 "dim" => number(&mut p.dim, 30, 90),
                 "text" => number(&mut p.text, 12, 28),
@@ -129,14 +143,10 @@ impl Prefs {
 
     pub fn text(&self) -> String {
         let onoff = |b| if b { "on" } else { "off" };
-        let wallpaper = Wallpaper::ALL
-            .iter()
-            .find(|w| w.0 == self.wallpaper)
-            .map_or("Plain", |w| w.1);
         [
             ("appearance", self.theme.name().to_owned()),
             ("accent", hex(self.accent)),
-            ("wallpaper", wallpaper.to_owned()),
+            ("wallpaper", self.wallpaper.name().to_owned()),
             ("dim", self.dim.to_string()),
             ("text", self.text.to_string()),
             ("zoom", self.zoom.to_string()),
@@ -152,8 +162,11 @@ impl Prefs {
             ("background", onoff(self.background).to_owned()),
             ("emoji", self.emoji.join(" ")),
         ]
+        .into_iter()
+        .chain([("scheme", self.scheme.line())])
+        .chain(self.saved.iter().map(|s| ("saved", s.line())))
         .map(|(k, v)| format!("{k}={v}\n"))
-        .concat()
+        .collect()
     }
 
     pub fn used_emoji(&mut self, e: &str) {
@@ -170,7 +183,9 @@ mod tests {
     #[test]
     fn settings_survive_a_restart() {
         let mut p = Prefs {
-            theme: Choice::Black,
+            theme: Choice::Custom,
+            scheme: theme::presets().nth(3).unwrap(),
+            saved: theme::presets().take(2).collect(),
             accent: color("#0b7a50").unwrap(),
             wallpaper: Wallpaper::Picture,
             corner: 6,

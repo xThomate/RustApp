@@ -214,6 +214,13 @@ impl Paths {
     pub fn wallpaper(&self) -> PathBuf {
         self.root.join("wallpaper")
     }
+    /// Folders and looks of chats.
+    pub fn own(&self) -> PathBuf {
+        self.root.join("folders-and-looks")
+    }
+    pub fn own_wallpaper(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
     /// Lets a second start of the program show the window of the first.
     pub fn wake(&self) -> PathBuf {
         self.root.join("wake")
