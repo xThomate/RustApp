@@ -1,0 +1,16 @@
+# The bindings of opusic-sys 0.7.9 with another build script: it links to the
+# libopus every Ubuntu desktop has, so neither cmake nor libopus-dev is needed.
+[package]
+name = "opusic-sys"
+version = "0.7.9"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+
+[features]
+default = []
+bundled = []
+build-bindgen = []
+dred = []
+osce = []
+fixed-point = []

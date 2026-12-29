@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RustApp
+GenericName=Messenger
+Comment=Unofficial WhatsApp client
+Exec=rustapp
+Icon=rustwhatsappclaw
+Terminal=false
+Keywords=whatsapp;chat;messages;
+Categories=Network;InstantMessaging;
+StartupWMClass=rustapp
